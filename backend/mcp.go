@@ -1,0 +1,126 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// instructions tell an agent what this server is for, so it does not have to
+// guess from three tool names.
+const instructions = `noodle_tracker keeps two markdown notes per module about what
+the user can do in that subject and what they cannot.
+
+- mine: written by the user. Their own assessment, their own words. Read it,
+  take it seriously, and only write it when the user hands you the text.
+- ai: yours. What you concluded from working with them - topics that are solid,
+  topics that keep going wrong, what to practise next. Keep it current: read it
+  first, then write the whole note back with your update folded in, because
+  writing replaces it.
+
+Nothing else is tracked here: no scores, no history, no exam dates. One subject,
+two notes, markdown.`
+
+func mcpHandler(db *sql.DB, token string) http.Handler {
+	read := newServer(db, false)
+	write := newServer(db, true)
+
+	handler := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
+		if sameSecret(bearer(r), token) {
+			return write
+		}
+		if bearer(r) == "" {
+			return read
+		}
+		return nil
+	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if given := bearer(r); given != "" && !sameSecret(given, token) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="noodle_tracker"`)
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+}
+
+type emptyInput struct{}
+
+type moduleInput struct {
+	Module string `json:"module"`
+}
+
+func newServer(db *sql.DB, canWrite bool) *sdk.Server {
+	server := sdk.NewServer(&sdk.Implementation{
+		Name:        "noodle_tracker",
+		Title:       "noodle tracker",
+		Description: "Two markdown notes per module: what the user can do, and what they cannot.",
+		Version:     version,
+	}, &sdk.ServerOptions{Instructions: instructions})
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name:        "list_modules",
+		Description: "The modules that have notes, with when each note was last written.",
+	}, func(_ context.Context, _ *sdk.CallToolRequest, _ emptyInput) (*sdk.CallToolResult, struct {
+		Modules []Module `json:"modules"`
+	}, error) {
+		list, err := modules(db)
+		return nil, struct {
+			Modules []Module `json:"modules"`
+		}{Modules: list}, err
+	})
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: "get_notes",
+		Description: "Both notes of a module: the user's own and yours. A note that does not " +
+			"exist yet comes back empty.",
+	}, func(_ context.Context, _ *sdk.CallToolRequest, in moduleInput) (*sdk.CallToolResult, struct {
+		Mine Note `json:"mine"`
+		AI   Note `json:"ai"`
+	}, error) {
+		type out = struct {
+			Mine Note `json:"mine"`
+			AI   Note `json:"ai"`
+		}
+		module, err := cleanModule(in.Module)
+		if err != nil {
+			return nil, out{}, err
+		}
+		mine, ai, err := both(db, module)
+		return nil, out{Mine: mine, AI: ai}, err
+	})
+
+	if !canWrite {
+		return server
+	}
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: "set_notes",
+		Description: "Write one note of a module, which replaces it. kind=ai is your own " +
+			"assessment; kind=mine is the user's, so write that one only with text they gave " +
+			"you. Read the note first and send it back whole with your changes in it.",
+	}, func(_ context.Context, _ *sdk.CallToolRequest, in struct {
+		Module   string `json:"module"`
+		Kind     string `json:"kind" jsonschema:"mine for the user's own note, ai for yours"`
+		Markdown string `json:"markdown"`
+	}) (*sdk.CallToolResult, Note, error) {
+		if err := put(db, in.Module, in.Kind, in.Markdown); err != nil {
+			return nil, Note{}, err
+		}
+		module, err := cleanModule(in.Module)
+		if err != nil {
+			return nil, Note{}, err
+		}
+		note, err := get(db, module, in.Kind)
+		if errors.Is(err, ErrNotFound) {
+			return nil, Note{}, errors.New("note not stored")
+		}
+		return nil, note, err
+	})
+
+	return server
+}
