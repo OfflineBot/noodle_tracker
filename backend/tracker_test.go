@@ -212,10 +212,12 @@ func TestMCPToolsFollowTheToken(t *testing.T) {
 		return out
 	}
 
-	if got := names(s.mcp("", list)); len(got) != 2 {
+	// Reading: the rules, the listing and the notes. The token adds the two
+	// tools that write.
+	if got := names(s.mcp("", list)); len(got) != 3 {
 		t.Fatalf("without a token = %v", got)
 	}
-	if got := names(s.mcp("secret", list)); len(got) != 3 {
+	if got := names(s.mcp("secret", list)); len(got) != 5 {
 		t.Fatalf("with the token = %v", got)
 	}
 
@@ -269,5 +271,49 @@ func TestSpellingStays(t *testing.T) {
 	_, raw = s.call(http.MethodGet, "/api/modules/analysis", "", "")
 	if !strings.Contains(string(raw), `"module":"Analysis"`) {
 		t.Fatalf("body = %s", raw)
+	}
+}
+
+// The rules are one document for everything, read by anyone, written with the
+// token - and the agent is told to read them first.
+func TestRules(t *testing.T) {
+	s := testDB(t)
+
+	status, raw := s.call(http.MethodGet, "/api/rules", "", "")
+	if status != http.StatusOK || !strings.Contains(string(raw), `"markdown":""`) {
+		t.Fatalf("empty rules = %d %s", status, raw)
+	}
+	if status, _ = s.call(http.MethodPut, "/api/rules", "", `{"markdown":"x"}`); status != http.StatusUnauthorized {
+		t.Fatalf("writing without the token = %d", status)
+	}
+
+	body := `{"markdown":"# Regeln\n- Sei direkt.\n- Keine Zusammenfassungen."}`
+	if status, raw = s.call(http.MethodPut, "/api/rules", "secret", body); status != http.StatusOK {
+		t.Fatalf("write = %d %s", status, raw)
+	}
+	var out Rules
+	json.Unmarshal(raw, &out)
+	if !strings.Contains(out.Markdown, "Sei direkt") || out.UpdatedAt == "" {
+		t.Fatalf("rules = %+v", out)
+	}
+
+	read := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_rules","arguments":{}}}`
+	content := s.mcp("", read)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if !strings.Contains(content["markdown"].(string), "Keine Zusammenfassungen") {
+		t.Fatalf("get_rules = %v", content)
+	}
+
+	// Writing them over MCP needs the token, like every other change.
+	write := `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"set_rules",
+		"arguments":{"markdown":"# Regeln\n- Kurz halten."}}}`
+	if response := s.mcp("", write); response["error"] == nil {
+		t.Fatalf("set_rules without the token = %v", response)
+	}
+	if result := s.mcp("secret", write)["result"].(map[string]any); result["isError"] == true {
+		t.Fatalf("set_rules = %v", result)
+	}
+	_, raw = s.call(http.MethodGet, "/api/rules", "", "")
+	if !strings.Contains(string(raw), "Kurz halten") {
+		t.Fatalf("rules after the write = %s", raw)
 	}
 }

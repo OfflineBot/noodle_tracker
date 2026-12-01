@@ -50,6 +50,17 @@ func open(dir string) (*sql.DB, error) {
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 
+	// rules is one row: how the user wants their subjects handled, written by
+	// them and read by whoever works on it.
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS rules (
+		id         INTEGER PRIMARY KEY CHECK (id = 1),
+		markdown   TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+	)`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("create rules: %w", err)
+	}
+
 	// module is NOCASE so "Analysis" and "analysis" are the same subject, while
 	// the spelling the user chose is the one kept.
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS notes (
@@ -63,6 +74,35 @@ func open(dir string) (*sql.DB, error) {
 		return nil, fmt.Errorf("create table: %w", err)
 	}
 	return db, nil
+}
+
+// Rules is the one document that holds for every module.
+type Rules struct {
+	Markdown  string `json:"markdown"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+func rules(db *sql.DB) (Rules, error) {
+	var r Rules
+	err := db.QueryRow(`SELECT markdown, updated_at FROM rules WHERE id = 1`).
+		Scan(&r.Markdown, &r.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Rules{}, nil
+	}
+	if err != nil {
+		return r, fmt.Errorf("read rules: %w", err)
+	}
+	return r, nil
+}
+
+func putRules(db *sql.DB, markdown string) error {
+	_, err := db.Exec(`INSERT INTO rules (id, markdown) VALUES (1, ?)
+		ON CONFLICT (id) DO UPDATE SET markdown = excluded.markdown,
+			updated_at = datetime('now')`, markdown)
+	if err != nil {
+		return fmt.Errorf("write rules: %w", err)
+	}
+	return nil
 }
 
 // validKind keeps the two kinds the only ones there are.

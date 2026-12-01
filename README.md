@@ -1,8 +1,9 @@
 # noodle_tracker
 
 Two markdown notes per module: **mine** - what I can do in that subject and what
-I cannot - and **ai**, what an agent concluded from working with me. Nothing
-else: no scores, no history, no exam dates.
+I cannot - and **ai**, what an agent concluded from working with me. Plus one set
+of **rules** that holds for all of them: how I want this handled. Nothing else:
+no scores, no history, no exam dates.
 
 Go, SQLite, one file per concern, no frontend. REST under `/api`, MCP under
 `/mcp`. Independent of everything else.
@@ -29,6 +30,8 @@ writing one.
 
 | | | |
 |---|---|---|
+| `GET` | `/api/rules` | the rules that hold for every module |
+| `PUT` | `/api/rules` | `{"markdown": "…"}` |
 | `GET` | `/api/modules` | every module with when each note was written and how long it is |
 | `GET` | `/api/modules/{module}` | both notes; a note that does not exist comes back empty |
 | `GET` | `/api/modules/{module}/{kind}` | one note, 404 when it was never written |
@@ -58,14 +61,17 @@ claude mcp add --transport http tracker https://tracker.example.com/mcp \
 
 | tool | | |
 |---|---|---|
+| `get_rules` | read | the rules, which a client is told to read first |
 | `list_modules` | read | the modules that have notes |
 | `get_notes` | read | both notes of a module |
 | `set_notes` | write | replace one note (`kind` `mine` or `ai`) |
+| `set_rules` | write | replace the rules |
 
-The server tells a client on connect what the two notes are for: `mine` belongs
-to the user and is only written with text they hand over, `ai` is the agent's own
-assessment, and since writing replaces a note, the agent reads it first and sends
-it back whole.
+The server tells a client on connect to read `get_rules` first and to follow it,
+because that document is the user's instruction and wins over anything the agent
+would do by default. Then: `mine` belongs to the user and is only written with
+text they hand over, `ai` is the agent's own assessment, and since writing
+replaces a note, the agent reads it first and sends it back whole.
 
 ## Deploy
 
