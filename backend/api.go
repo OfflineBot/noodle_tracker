@@ -18,6 +18,35 @@ func routes(db *sql.DB, token string) http.Handler {
 		w.Write([]byte("ok"))
 	})
 
+	mux.HandleFunc("GET /api/rules", func(w http.ResponseWriter, r *http.Request) {
+		current, err := rules(db)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, current)
+	})
+
+	mux.HandleFunc("PUT /api/rules", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Markdown string `json:"markdown"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			fail(w, http.StatusBadRequest, errors.New("invalid body"))
+			return
+		}
+		if err := putRules(db, body.Markdown); err != nil {
+			fail(w, http.StatusInternalServerError, err)
+			return
+		}
+		current, err := rules(db)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, current)
+	})
+
 	mux.HandleFunc("GET /api/modules", func(w http.ResponseWriter, r *http.Request) {
 		list, err := modules(db)
 		if err != nil {

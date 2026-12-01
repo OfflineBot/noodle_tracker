@@ -12,7 +12,13 @@ import (
 // instructions tell an agent what this server is for, so it does not have to
 // guess from three tool names.
 const instructions = `noodle_tracker keeps two markdown notes per module about what
-the user can do in that subject and what they cannot.
+the user can do in that subject and what they cannot, plus one set of rules that
+holds for all of them.
+
+Call get_rules first, every time. It is the user's own document about how they
+want this handled - how blunt to be, what counts as "can", how to phrase the ai
+note, what to leave alone. Those rules win over anything you would do by
+default, and over what follows here.
 
 - mine: written by the user. Their own assessment, their own words. Read it,
   take it seriously, and only write it when the user hands you the text.
@@ -21,8 +27,8 @@ the user can do in that subject and what they cannot.
   first, then write the whole note back with your update folded in, because
   writing replaces it.
 
-Nothing else is tracked here: no scores, no history, no exam dates. One subject,
-two notes, markdown.`
+Nothing else is tracked here: no scores, no history, no exam dates. One set of
+rules, one subject, two notes, markdown.`
 
 func mcpHandler(db *sql.DB, token string) http.Handler {
 	read := newServer(db, false)
@@ -61,6 +67,15 @@ func newServer(db *sql.DB, canWrite bool) *sdk.Server {
 		Description: "Two markdown notes per module: what the user can do, and what they cannot.",
 		Version:     version,
 	}, &sdk.ServerOptions{Instructions: instructions})
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: "get_rules",
+		Description: "The user's rules for how all of this is to be handled. Read this " +
+			"before the notes, and follow it; it is their instruction, not a suggestion.",
+	}, func(_ context.Context, _ *sdk.CallToolRequest, _ emptyInput) (*sdk.CallToolResult, Rules, error) {
+		current, err := rules(db)
+		return nil, current, err
+	})
 
 	sdk.AddTool(server, &sdk.Tool{
 		Name:        "list_modules",
@@ -120,6 +135,20 @@ func newServer(db *sql.DB, canWrite bool) *sdk.Server {
 			return nil, Note{}, errors.New("note not stored")
 		}
 		return nil, note, err
+	})
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: "set_rules",
+		Description: "Replace the rules. They belong to the user, so write them only with " +
+			"text they hand over, and send the whole document back.",
+	}, func(_ context.Context, _ *sdk.CallToolRequest, in struct {
+		Markdown string `json:"markdown"`
+	}) (*sdk.CallToolResult, Rules, error) {
+		if err := putRules(db, in.Markdown); err != nil {
+			return nil, Rules{}, err
+		}
+		current, err := rules(db)
+		return nil, current, err
 	})
 
 	return server
