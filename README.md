@@ -5,8 +5,8 @@ I cannot - and **ai**, what an agent concluded from working with me. Plus one se
 of **rules** that holds for all of them: how I want this handled. Nothing else:
 no scores, no history, no exam dates.
 
-Go, SQLite, one file per concern, no frontend. REST under `/api`, MCP under
-`/mcp`. Independent of everything else.
+Go, SQLite, one file per concern. REST under `/api`, MCP under `/mcp`, and a page
+that only shows the notes. Independent of everything else.
 
 ## Run
 
@@ -19,12 +19,21 @@ cd backend && TRACKER_TOKEN=change-me go run .
 | `TRACKER_TOKEN` | – (required) | unlocks writing, over REST and MCP |
 | `TRACKER_ADDR` | `127.0.0.1:19081` | |
 | `TRACKER_DATA_DIR` | `./data` | holds `tracker.db` |
+| `TRACKER_FRONTEND_DIR` | `../frontend` | the page; without it `/` just names the service |
 | `TZ` | `Europe/Berlin` | in the image |
 
 **Reading is open, writing needs the token.** Same rule on both sides: a `GET`
 needs nothing, everything else carries `Authorization: Bearer <token>`, and over
 MCP a request without a token gets the two reading tools while the token adds the
 writing one.
+
+## The page
+
+`frontend/` is three files - html, css, a little javascript - served at `/`. It
+lists the rules and, per module, the two notes; a click shows one. **Reading
+only**: nothing on it writes, so it needs no token and no login. Markdown is
+rendered for headings, bullets, bold and inline code, after escaping, which is
+why no note can bring markup of its own.
 
 ## REST
 

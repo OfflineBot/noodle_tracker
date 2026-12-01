@@ -26,6 +26,7 @@ func main() {
 func run() error {
 	addr := env("TRACKER_ADDR", "127.0.0.1:19081")
 	dataDir := env("TRACKER_DATA_DIR", "./data")
+	frontendDir := env("TRACKER_FRONTEND_DIR", "../frontend")
 	token := os.Getenv("TRACKER_TOKEN")
 	if token == "" {
 		return errors.New("TRACKER_TOKEN must be set; it is what unlocks writing")
@@ -42,7 +43,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           routes(db, token),
+		Handler:           routes(db, token, frontendDir),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

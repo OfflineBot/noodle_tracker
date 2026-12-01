@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -17,7 +19,7 @@ func testDB(t *testing.T) *testServer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return &testServer{t: t, server: httptest.NewServer(routes(db, "secret"))}
+	return &testServer{t: t, server: httptest.NewServer(routes(db, "secret", t.TempDir()))}
 }
 
 type testServer struct {
@@ -315,5 +317,45 @@ func TestRules(t *testing.T) {
 	_, raw = s.call(http.MethodGet, "/api/rules", "", "")
 	if !strings.Contains(string(raw), "Kurz halten") {
 		t.Fatalf("rules after the write = %s", raw)
+	}
+}
+
+// The page is served when it lies in the frontend directory, and the API keeps
+// working next to it.
+func TestFrontendIsServedWhenPresent(t *testing.T) {
+	db, err := open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<title>tracker</title>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(routes(db, "secret", dir))
+	defer server.Close()
+
+	response, err := server.Client().Get(server.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, _ := io.ReadAll(response.Body)
+	if !strings.Contains(string(raw), "tracker") {
+		t.Fatalf("page = %s", raw)
+	}
+
+	// Without a page, / answers with what this service is.
+	plain := httptest.NewServer(routes(db, "secret", t.TempDir()))
+	defer plain.Close()
+	response, err = plain.Client().Get(plain.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, _ = io.ReadAll(response.Body)
+	if !strings.Contains(string(raw), `"service":"noodle_tracker"`) {
+		t.Fatalf("fallback = %s", raw)
 	}
 }
