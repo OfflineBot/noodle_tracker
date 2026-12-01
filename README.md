@@ -1,0 +1,81 @@
+# noodle_tracker
+
+Two markdown notes per module: **mine** - what I can do in that subject and what
+I cannot - and **ai**, what an agent concluded from working with me. Nothing
+else: no scores, no history, no exam dates.
+
+Go, SQLite, one file per concern, no frontend. REST under `/api`, MCP under
+`/mcp`. Independent of everything else.
+
+## Run
+
+```
+cd backend && TRACKER_TOKEN=change-me go run .
+```
+
+| variable | default | |
+|---|---|---|
+| `TRACKER_TOKEN` | – (required) | unlocks writing, over REST and MCP |
+| `TRACKER_ADDR` | `127.0.0.1:19081` | |
+| `TRACKER_DATA_DIR` | `./data` | holds `tracker.db` |
+| `TZ` | `Europe/Berlin` | in the image |
+
+**Reading is open, writing needs the token.** Same rule on both sides: a `GET`
+needs nothing, everything else carries `Authorization: Bearer <token>`, and over
+MCP a request without a token gets the two reading tools while the token adds the
+writing one.
+
+## REST
+
+| | | |
+|---|---|---|
+| `GET` | `/api/modules` | every module with when each note was written and how long it is |
+| `GET` | `/api/modules/{module}` | both notes; a note that does not exist comes back empty |
+| `GET` | `/api/modules/{module}/{kind}` | one note, 404 when it was never written |
+| `PUT` | `/api/modules/{module}/{kind}` | `{"markdown": "…"}`, replaces that note |
+| `DELETE` | `/api/modules/{module}` | drops the module with both notes |
+| `GET` | `/healthz` | |
+
+`kind` is `mine` or `ai`. A module exists as soon as it has a note - nothing to
+create first - and its name is matched without case, so `Analysis` and
+`analysis` are the same subject; the spelling it was first written with is the
+one it keeps.
+
+```
+curl -X PUT -H "Authorization: Bearer $TRACKER_TOKEN" \
+  -d '{"markdown":"# Sitzt\n- Ableitungen\n\n# Sitzt nicht\n- Reihen"}' \
+  https://tracker.example.com/api/modules/Analysis/mine
+
+curl https://tracker.example.com/api/modules/Analysis
+```
+
+## MCP
+
+```
+claude mcp add --transport http tracker https://tracker.example.com/mcp \
+  --header "Authorization: Bearer $TRACKER_TOKEN"
+```
+
+| tool | | |
+|---|---|---|
+| `list_modules` | read | the modules that have notes |
+| `get_notes` | read | both notes of a module |
+| `set_notes` | write | replace one note (`kind` `mine` or `ai`) |
+
+The server tells a client on connect what the two notes are for: `mine` belongs
+to the user and is only written with text they hand over, `ai` is the agent's own
+assessment, and since writing replaces a note, the agent reads it first and sends
+it back whole.
+
+## Deploy
+
+Coolify, same shape as its sibling: `compose.coolify.yml` builds the image and
+puts a Cloudflare tunnel in front of it, with a named volume for `/data` and no
+published host port. Set `TRACKER_TOKEN` and `CLOUDFLARE_TUNNEL_TOKEN` in the
+environment, point the tunnel hostname at `http://tracker:19081`.
+
+## Tests
+
+```
+cd backend && go test ./...
+```

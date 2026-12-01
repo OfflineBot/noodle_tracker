@@ -1,0 +1,273 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func testDB(t *testing.T) *testServer {
+	t.Helper()
+	db, err := open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return &testServer{t: t, server: httptest.NewServer(routes(db, "secret"))}
+}
+
+type testServer struct {
+	t      *testing.T
+	server *httptest.Server
+}
+
+func (s *testServer) call(method, path, token, body string) (int, []byte) {
+	s.t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	request, err := http.NewRequest(method, s.server.URL+path, reader)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := s.server.Client().Do(request)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return response.StatusCode, raw
+}
+
+func (s *testServer) mcp(token, body string) map[string]any {
+	s.t.Helper()
+	request, err := http.NewRequest(http.MethodPost, s.server.URL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := s.server.Client().Do(request)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var out map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&out); err != nil {
+		s.t.Fatalf("mcp body: %v", err)
+	}
+	return out
+}
+
+// The two notes of a module are written and read back, and nothing else.
+func TestNotesRoundTrip(t *testing.T) {
+	s := testDB(t)
+
+	status, raw := s.call(http.MethodPut, "/api/modules/Analysis/mine", "secret",
+		`{"markdown":"# Kann\n- Ableitungen\n\n# Kann nicht\n- Reihen"}`)
+	if status != http.StatusOK {
+		t.Fatalf("write mine = %d %s", status, raw)
+	}
+	if status, raw = s.call(http.MethodPut, "/api/modules/Analysis/ai", "secret",
+		`{"markdown":"Reihen dreimal falsch, Ableitungen sicher."}`); status != http.StatusOK {
+		t.Fatalf("write ai = %d %s", status, raw)
+	}
+
+	status, raw = s.call(http.MethodGet, "/api/modules/analysis", "", "")
+	if status != http.StatusOK {
+		t.Fatalf("read = %d %s", status, raw)
+	}
+	var out struct {
+		Module string `json:"module"`
+		Mine   Note   `json:"mine"`
+		AI     Note   `json:"ai"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.Mine.Markdown, "Ableitungen") || !strings.Contains(out.AI.Markdown, "Reihen") {
+		t.Fatalf("notes = %+v", out)
+	}
+	if out.Mine.UpdatedAt == "" {
+		t.Fatal("a written note carries its time")
+	}
+
+	// Writing again replaces that note and leaves the other one alone.
+	if status, _ = s.call(http.MethodPut, "/api/modules/Analysis/ai", "secret",
+		`{"markdown":"Reihen sitzen jetzt."}`); status != http.StatusOK {
+		t.Fatalf("second write = %d", status)
+	}
+	_, raw = s.call(http.MethodGet, "/api/modules/Analysis", "", "")
+	json.Unmarshal(raw, &out)
+	if out.AI.Markdown != "Reihen sitzen jetzt." || !strings.Contains(out.Mine.Markdown, "Ableitungen") {
+		t.Fatalf("after the second write = %+v", out)
+	}
+}
+
+// A module that has no notes yet answers with two empty ones instead of a 404,
+// so a caller can always ask.
+func TestUnknownModuleIsEmptyNotMissing(t *testing.T) {
+	s := testDB(t)
+	status, raw := s.call(http.MethodGet, "/api/modules/Statistik", "", "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d %s", status, raw)
+	}
+	if !strings.Contains(string(raw), `"markdown":""`) {
+		t.Fatalf("body = %s", raw)
+	}
+	if status, _ = s.call(http.MethodGet, "/api/modules/Statistik/mine", "", ""); status != http.StatusNotFound {
+		t.Fatalf("a single missing note is a 404, got %d", status)
+	}
+}
+
+func TestListingAndDelete(t *testing.T) {
+	s := testDB(t)
+	s.call(http.MethodPut, "/api/modules/Analysis/mine", "secret", `{"markdown":"abc"}`)
+	s.call(http.MethodPut, "/api/modules/Statistik/ai", "secret", `{"markdown":"de"}`)
+
+	status, raw := s.call(http.MethodGet, "/api/modules", "", "")
+	if status != http.StatusOK {
+		t.Fatalf("list = %d %s", status, raw)
+	}
+	var list []Module
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("list = %+v", list)
+	}
+	if list[0].Module != "Analysis" || list[0].MineChars != 3 || list[0].AIAt != "" {
+		t.Fatalf("first = %+v", list[0])
+	}
+
+	if status, _ = s.call(http.MethodDelete, "/api/modules/Analysis", "secret", ""); status != http.StatusNoContent {
+		t.Fatalf("delete = %d", status)
+	}
+	_, raw = s.call(http.MethodGet, "/api/modules", "", "")
+	json.Unmarshal(raw, &list)
+	if len(list) != 1 || list[0].Module != "Statistik" {
+		t.Fatalf("after delete = %+v", list)
+	}
+}
+
+// Reading is open, writing needs the token.
+func TestReadingIsOpenWritingNeedsTheToken(t *testing.T) {
+	s := testDB(t)
+	if status, _ := s.call(http.MethodGet, "/api/modules", "", ""); status != http.StatusOK {
+		t.Fatalf("reading = %d", status)
+	}
+	if status, _ := s.call(http.MethodPut, "/api/modules/Analysis/ai", "", `{"markdown":"x"}`); status != http.StatusUnauthorized {
+		t.Fatalf("writing without the token = %d", status)
+	}
+	if status, _ := s.call(http.MethodPut, "/api/modules/Analysis/ai", "wrong", `{"markdown":"x"}`); status != http.StatusUnauthorized {
+		t.Fatalf("writing with a wrong token = %d", status)
+	}
+	if status, _ := s.call(http.MethodDelete, "/api/modules/Analysis", "", ""); status != http.StatusUnauthorized {
+		t.Fatalf("deleting without the token = %d", status)
+	}
+}
+
+func TestOnlyTwoKinds(t *testing.T) {
+	s := testDB(t)
+	if status, raw := s.call(http.MethodPut, "/api/modules/Analysis/teacher", "secret",
+		`{"markdown":"x"}`); status != http.StatusBadRequest {
+		t.Fatalf("a third kind = %d %s", status, raw)
+	}
+	if err := put(nil, "", KindAI, ""); err == nil {
+		t.Fatal("an empty module name must be refused")
+	}
+}
+
+// Over MCP, reading needs no token and the token adds the one writing tool.
+func TestMCPToolsFollowTheToken(t *testing.T) {
+	s := testDB(t)
+	list := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+
+	names := func(response map[string]any) []string {
+		result, ok := response["result"].(map[string]any)
+		if !ok {
+			s.t.Fatalf("response = %v", response)
+		}
+		var out []string
+		for _, tool := range result["tools"].([]any) {
+			out = append(out, tool.(map[string]any)["name"].(string))
+		}
+		return out
+	}
+
+	if got := names(s.mcp("", list)); len(got) != 2 {
+		t.Fatalf("without a token = %v", got)
+	}
+	if got := names(s.mcp("secret", list)); len(got) != 3 {
+		t.Fatalf("with the token = %v", got)
+	}
+
+	call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_notes",
+		"arguments":{"module":"Analysis","kind":"ai","markdown":"Reihen üben."}}}`
+	result := s.mcp("secret", call)["result"].(map[string]any)
+	if result["isError"] == true {
+		t.Fatalf("set_notes failed: %v", result)
+	}
+
+	read := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_notes",
+		"arguments":{"module":"analysis"}}}`
+	content := s.mcp("", read)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	ai := content["ai"].(map[string]any)
+	if ai["markdown"] != "Reihen üben." {
+		t.Fatalf("get_notes = %v", content)
+	}
+
+	// Without the token the writing tool is not there at all.
+	if response := s.mcp("", call); response["error"] == nil {
+		t.Fatalf("set_notes without a token = %v", response)
+	}
+}
+
+func TestNotFoundIsRecognisable(t *testing.T) {
+	db, err := open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := get(db, "Nothing", KindMine); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := remove(db, "Nothing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// The spelling a module was first written with stays, however it is asked for.
+func TestSpellingStays(t *testing.T) {
+	s := testDB(t)
+	s.call(http.MethodPut, "/api/modules/Analysis/mine", "secret", `{"markdown":"a"}`)
+	s.call(http.MethodPut, "/api/modules/ANALYSIS/ai", "secret", `{"markdown":"b"}`)
+
+	_, raw := s.call(http.MethodGet, "/api/modules", "", "")
+	var list []Module
+	json.Unmarshal(raw, &list)
+	if len(list) != 1 || list[0].Module != "Analysis" {
+		t.Fatalf("list = %+v", list)
+	}
+	_, raw = s.call(http.MethodGet, "/api/modules/analysis", "", "")
+	if !strings.Contains(string(raw), `"module":"Analysis"`) {
+		t.Fatalf("body = %s", raw)
+	}
+}

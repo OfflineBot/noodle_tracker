@@ -1,0 +1,29 @@
+# Deployment stack for Coolify: the tracker plus a Cloudflare tunnel in front of
+# it. No host port is published; cloudflared reaches it over the stack network.
+services:
+  tracker:
+    build:
+      context: .
+    environment:
+      TRACKER_ADDR: 0.0.0.0:19081
+      TRACKER_DATA_DIR: /data
+      # The one secret: reading is open, this token unlocks writing.
+      TRACKER_TOKEN: ${TRACKER_TOKEN:?}
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      # A named volume keeps the uid 10001 ownership the image sets on /data.
+      - tracker-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:19081/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?}
+    depends_on:
+      - tracker
+
+volumes:
+  tracker-data:
