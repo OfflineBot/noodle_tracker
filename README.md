@@ -78,7 +78,14 @@ replaces a note, the agent reads it first and sends it back whole.
 Coolify, same shape as its sibling: `compose.coolify.yml` builds the image and
 puts a Cloudflare tunnel in front of it, with a named volume for `/data` and no
 published host port. Set `TRACKER_TOKEN` and `CLOUDFLARE_TUNNEL_TOKEN` in the
-environment, point the tunnel hostname at `http://tracker:19081`.
+resource's environment.
+
+The tunnel has to be **its own**, with one public hostname pointing at
+`http://tracker:19081`. A tunnel that already runs in another stack cannot be
+reused by adding a route to it: its cloudflared container sits on that stack's
+network and cannot resolve this service. The other way round works - publish
+`19081` on the host and point an existing tunnel at `http://<host-ip>:19081` -
+but then the port is open on the LAN.
 
 ## Tests
 
