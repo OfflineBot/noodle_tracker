@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
-// routes is the whole HTTP surface: the notes as JSON, and MCP at /mcp.
-func routes(db *sql.DB, token string) http.Handler {
+// routes is the whole HTTP surface: the notes as JSON, MCP at /mcp, and the
+// read only page if one lies in frontendDir.
+func routes(db *sql.DB, token, frontendDir string) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -115,8 +118,25 @@ func routes(db *sql.DB, token string) http.Handler {
 	})
 
 	mux.Handle("/mcp", mcpHandler(db, token))
+	serveFrontend(mux, frontendDir)
 
 	return guard(token, mux)
+}
+
+// serveFrontend hands out the page that shows the notes. It reads them through
+// the open API, so it needs no token and nothing else is served from here.
+func serveFrontend(mux *http.ServeMux, dir string) {
+	if _, err := os.Stat(filepath.Join(dir, "index.html")); err != nil {
+		// A plain "/" and not "GET /": a method bound pattern would clash with
+		// /mcp, which takes every method.
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]string{
+				"service": "noodle_tracker", "api": "/api", "mcp": "/mcp",
+			})
+		})
+		return
+	}
+	mux.Handle("/", http.FileServer(http.Dir(dir)))
 }
 
 // guard leaves reading open and asks for the token on everything that writes,
