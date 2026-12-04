@@ -1,15 +1,17 @@
+/* Mellow dark. The names are Catppuccin's, the values are Mellow's. */
 :root {
-    --base: #1e1e2e;
-    --mantle: #181825;
-    --crust: #11111b;
-    --surface0: #313244;
-    --surface1: #45475a;
-    --overlay0: #6c7086;
-    --text: #cdd6f4;
-    --subtext0: #a6adc8;
-    --mauve: #cba6f7;
-    --green: #a6e3a1;
-    --yellow: #f9e2af;
+    --base: #161617;
+    --mantle: #131314;
+    --crust: #0f0f10;
+    --surface0: #2a2a2d;
+    --surface1: #3e3e43;
+    --overlay0: #757581;
+    --text: #c9c7cd;
+    --subtext0: #9998a8;
+    --mauve: #e29eca;
+    --green: #90b99f;
+    --yellow: #e6b99d;
+    --red: #f5a191;
 }
 
 * {
@@ -183,7 +185,7 @@ form.login button {
 }
 
 form.login .err {
-    color: #f38ba8;
+    color: var(--red);
     min-height: 1.6rem;
 }
 
