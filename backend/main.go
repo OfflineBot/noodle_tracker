@@ -31,8 +31,8 @@ func run() error {
 	if token == "" {
 		return errors.New("TRACKER_TOKEN must be set; it is what agents write with")
 	}
-	// The password opens the page and unlocks an agent's session. Without one of
-	// its own it is the token, so nothing is ever open to everyone.
+	// The password opens the page. Without one of its own it is the token, so
+	// the notes are never open to everyone.
 	password := env("TRACKER_PASSWORD", token)
 
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {

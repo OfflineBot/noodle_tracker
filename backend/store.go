@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -60,17 +59,6 @@ func open(dir string) (*sql.DB, error) {
 	)`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create rules: %w", err)
-	}
-
-	// state is one key and one value; so far it holds when the MCP access runs
-	// out. Keeping it in the database means a restart does not forget that an
-	// agent was let in, and does not let one in either.
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS state (
-		key   TEXT PRIMARY KEY,
-		value TEXT NOT NULL DEFAULT ''
-	)`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("create state: %w", err)
 	}
 
 	// module is NOCASE so "Analysis" and "analysis" are the same subject, while
@@ -235,38 +223,6 @@ func remove(db *sql.DB, module string) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
-	}
-	return nil
-}
-
-// openUntil is when the MCP access runs out; the zero time means locked.
-func openUntil(db *sql.DB) (time.Time, error) {
-	var value string
-	err := db.QueryRow(`SELECT value FROM state WHERE key = 'mcp_open_until'`).Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) || value == "" {
-		return time.Time{}, nil
-	}
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read access: %w", err)
-	}
-	until, err := time.Parse(time.RFC3339, value)
-	if err != nil {
-		// A value nobody can read is as good as locked.
-		return time.Time{}, nil
-	}
-	return until, nil
-}
-
-// setOpenUntil opens the access until the given time; the zero time locks it.
-func setOpenUntil(db *sql.DB, until time.Time) error {
-	value := ""
-	if !until.IsZero() {
-		value = until.UTC().Format(time.RFC3339)
-	}
-	_, err := db.Exec(`INSERT INTO state (key, value) VALUES ('mcp_open_until', ?)
-		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, value)
-	if err != nil {
-		return fmt.Errorf("write access: %w", err)
 	}
 	return nil
 }
