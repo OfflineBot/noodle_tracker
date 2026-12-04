@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testDB(t *testing.T) *testServer {
@@ -19,7 +20,12 @@ func testDB(t *testing.T) *testServer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return &testServer{t: t, server: httptest.NewServer(routes(db, "secret", t.TempDir()))}
+	s := &testServer{t: t, server: httptest.NewServer(routes(db, "secret", "pw", t.TempDir()))}
+	// Every tool refuses until a session unlocks this with the password; the
+	// tests about that door do it themselves, the rest want it open.
+	s.mcp("", `{"jsonrpc":"2.0","id":99,"method":"tools/call","params":
+		{"name":"unlock","arguments":{"password":"pw"}}}`)
+	return s
 }
 
 type testServer struct {
@@ -52,6 +58,24 @@ func (s *testServer) call(method, path, token, body string) (int, []byte) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	return response.StatusCode, raw
+}
+
+// session calls the way the page does: with the cookie the login set, not with
+// a token.
+func (s *testServer) session(method, path string) (int, []byte) {
+	s.t.Helper()
+	request, err := http.NewRequest(method, s.server.URL+path, nil)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	request.AddCookie(&http.Cookie{Name: sessionCookie, Value: sessionToken("pw")})
+	response, err := s.server.Client().Do(request)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, _ := io.ReadAll(response.Body)
 	return response.StatusCode, raw
 }
 
@@ -92,7 +116,7 @@ func TestNotesRoundTrip(t *testing.T) {
 		t.Fatalf("write ai = %d %s", status, raw)
 	}
 
-	status, raw = s.call(http.MethodGet, "/api/modules/analysis", "", "")
+	status, raw = s.call(http.MethodGet, "/api/modules/analysis", "secret", "")
 	if status != http.StatusOK {
 		t.Fatalf("read = %d %s", status, raw)
 	}
@@ -116,7 +140,7 @@ func TestNotesRoundTrip(t *testing.T) {
 		`{"markdown":"Reihen sitzen jetzt."}`); status != http.StatusOK {
 		t.Fatalf("second write = %d", status)
 	}
-	_, raw = s.call(http.MethodGet, "/api/modules/Analysis", "", "")
+	_, raw = s.call(http.MethodGet, "/api/modules/Analysis", "secret", "")
 	json.Unmarshal(raw, &out)
 	if out.AI.Markdown != "Reihen sitzen jetzt." || !strings.Contains(out.Mine.Markdown, "Ableitungen") {
 		t.Fatalf("after the second write = %+v", out)
@@ -127,14 +151,14 @@ func TestNotesRoundTrip(t *testing.T) {
 // so a caller can always ask.
 func TestUnknownModuleIsEmptyNotMissing(t *testing.T) {
 	s := testDB(t)
-	status, raw := s.call(http.MethodGet, "/api/modules/Statistik", "", "")
+	status, raw := s.call(http.MethodGet, "/api/modules/Statistik", "secret", "")
 	if status != http.StatusOK {
 		t.Fatalf("status = %d %s", status, raw)
 	}
 	if !strings.Contains(string(raw), `"markdown":""`) {
 		t.Fatalf("body = %s", raw)
 	}
-	if status, _ = s.call(http.MethodGet, "/api/modules/Statistik/mine", "", ""); status != http.StatusNotFound {
+	if status, _ = s.call(http.MethodGet, "/api/modules/Statistik/mine", "secret", ""); status != http.StatusNotFound {
 		t.Fatalf("a single missing note is a 404, got %d", status)
 	}
 }
@@ -144,7 +168,7 @@ func TestListingAndDelete(t *testing.T) {
 	s.call(http.MethodPut, "/api/modules/Analysis/mine", "secret", `{"markdown":"abc"}`)
 	s.call(http.MethodPut, "/api/modules/Statistik/ai", "secret", `{"markdown":"de"}`)
 
-	status, raw := s.call(http.MethodGet, "/api/modules", "", "")
+	status, raw := s.call(http.MethodGet, "/api/modules", "secret", "")
 	if status != http.StatusOK {
 		t.Fatalf("list = %d %s", status, raw)
 	}
@@ -162,18 +186,40 @@ func TestListingAndDelete(t *testing.T) {
 	if status, _ = s.call(http.MethodDelete, "/api/modules/Analysis", "secret", ""); status != http.StatusNoContent {
 		t.Fatalf("delete = %d", status)
 	}
-	_, raw = s.call(http.MethodGet, "/api/modules", "", "")
+	_, raw = s.call(http.MethodGet, "/api/modules", "secret", "")
 	json.Unmarshal(raw, &list)
 	if len(list) != 1 || list[0].Module != "Statistik" {
 		t.Fatalf("after delete = %+v", list)
 	}
 }
 
-// Reading is open, writing needs the token.
-func TestReadingIsOpenWritingNeedsTheToken(t *testing.T) {
+// The notes are nobody else's business: without the password or the token not
+// even a listing comes out. The page itself stays reachable, because it is the
+// password prompt.
+func TestNothingIsReadableWithoutTheCredential(t *testing.T) {
 	s := testDB(t)
-	if status, _ := s.call(http.MethodGet, "/api/modules", "", ""); status != http.StatusOK {
-		t.Fatalf("reading = %d", status)
+	for _, path := range []string{"/api/modules", "/api/rules", "/api/modules/Analysis"} {
+		if status, _ := s.call(http.MethodGet, path, "", ""); status != http.StatusUnauthorized {
+			t.Fatalf("reading %s without a credential = %d", path, status)
+		}
+	}
+	if status, _ := s.call(http.MethodGet, "/api/modules", "secret", ""); status != http.StatusOK {
+		t.Fatalf("reading with the token = %d", status)
+	}
+	if status, _ := s.call(http.MethodGet, "/healthz", "", ""); status != http.StatusOK {
+		t.Fatalf("healthz = %d", status)
+	}
+
+	// The password opens a session, and that session reads.
+	status, raw := s.call(http.MethodPost, "/api/login", "", `{"password":"pw"}`)
+	if status != http.StatusOK {
+		t.Fatalf("login = %d %s", status, raw)
+	}
+	if status, _ := s.call(http.MethodPost, "/api/login", "", `{"password":"nope"}`); status != http.StatusUnauthorized {
+		t.Fatalf("a wrong password = %d", status)
+	}
+	if status, raw := s.session(http.MethodGet, "/api/modules"); status != http.StatusOK {
+		t.Fatalf("reading with the session = %d %s", status, raw)
 	}
 	if status, _ := s.call(http.MethodPut, "/api/modules/Analysis/ai", "", `{"markdown":"x"}`); status != http.StatusUnauthorized {
 		t.Fatalf("writing without the token = %d", status)
@@ -197,6 +243,48 @@ func TestOnlyTwoKinds(t *testing.T) {
 	}
 }
 
+// Nothing over MCP answers before the unlock, however good the token is: a
+// connection somebody added is no access on its own.
+func TestEverythingIsLockedUntilTheUnlock(t *testing.T) {
+	db, err := open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := &testServer{t: t, server: httptest.NewServer(routes(db, "secret", "pw", t.TempDir()))}
+
+	rules := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_rules","arguments":{}}}`
+	if response := s.mcp("secret", rules); response["error"] == nil {
+		t.Fatalf("get_rules answered while locked: %v", response)
+	}
+
+	wrong := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":
+		{"name":"unlock","arguments":{"password":"guess"}}}`
+	if result := s.mcp("", wrong)["result"].(map[string]any); result["isError"] != true {
+		t.Fatalf("a wrong password unlocked: %v", result)
+	}
+	if response := s.mcp("secret", rules); response["error"] == nil {
+		t.Fatal("still locked after a wrong password, but a tool answered")
+	}
+
+	right := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":
+		{"name":"unlock","arguments":{"password":"pw"}}}`
+	if result := s.mcp("", right)["result"].(map[string]any); result["isError"] == true {
+		t.Fatalf("unlock failed: %v", result)
+	}
+	if response := s.mcp("secret", rules); response["error"] != nil {
+		t.Fatalf("locked after the unlock: %v", response)
+	}
+
+	// An unlock that has run out is no unlock.
+	if err := setOpenUntil(db, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if response := s.mcp("secret", rules); response["error"] == nil {
+		t.Fatal("an expired unlock still let a tool answer")
+	}
+}
+
 // Over MCP, reading needs no token and the token adds the one writing tool.
 func TestMCPToolsFollowTheToken(t *testing.T) {
 	s := testDB(t)
@@ -216,10 +304,11 @@ func TestMCPToolsFollowTheToken(t *testing.T) {
 
 	// Reading: the rules, the listing and the notes. The token adds the two
 	// tools that write.
-	if got := names(s.mcp("", list)); len(got) != 3 {
+	// unlock stands beside them, which is what the counts below take in.
+	if got := names(s.mcp("", list)); len(got) != 4 {
 		t.Fatalf("without a token = %v", got)
 	}
-	if got := names(s.mcp("secret", list)); len(got) != 5 {
+	if got := names(s.mcp("secret", list)); len(got) != 6 {
 		t.Fatalf("with the token = %v", got)
 	}
 
@@ -264,13 +353,13 @@ func TestSpellingStays(t *testing.T) {
 	s.call(http.MethodPut, "/api/modules/Analysis/mine", "secret", `{"markdown":"a"}`)
 	s.call(http.MethodPut, "/api/modules/ANALYSIS/ai", "secret", `{"markdown":"b"}`)
 
-	_, raw := s.call(http.MethodGet, "/api/modules", "", "")
+	_, raw := s.call(http.MethodGet, "/api/modules", "secret", "")
 	var list []Module
 	json.Unmarshal(raw, &list)
 	if len(list) != 1 || list[0].Module != "Analysis" {
 		t.Fatalf("list = %+v", list)
 	}
-	_, raw = s.call(http.MethodGet, "/api/modules/analysis", "", "")
+	_, raw = s.call(http.MethodGet, "/api/modules/analysis", "secret", "")
 	if !strings.Contains(string(raw), `"module":"Analysis"`) {
 		t.Fatalf("body = %s", raw)
 	}
@@ -281,7 +370,7 @@ func TestSpellingStays(t *testing.T) {
 func TestRules(t *testing.T) {
 	s := testDB(t)
 
-	status, raw := s.call(http.MethodGet, "/api/rules", "", "")
+	status, raw := s.call(http.MethodGet, "/api/rules", "secret", "")
 	if status != http.StatusOK || !strings.Contains(string(raw), `"markdown":""`) {
 		t.Fatalf("empty rules = %d %s", status, raw)
 	}
@@ -314,7 +403,7 @@ func TestRules(t *testing.T) {
 	if result := s.mcp("secret", write)["result"].(map[string]any); result["isError"] == true {
 		t.Fatalf("set_rules = %v", result)
 	}
-	_, raw = s.call(http.MethodGet, "/api/rules", "", "")
+	_, raw = s.call(http.MethodGet, "/api/rules", "secret", "")
 	if !strings.Contains(string(raw), "Kurz halten") {
 		t.Fatalf("rules after the write = %s", raw)
 	}
@@ -333,7 +422,7 @@ func TestFrontendIsServedWhenPresent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<title>tracker</title>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(routes(db, "secret", dir))
+	server := httptest.NewServer(routes(db, "secret", "pw", dir))
 	defer server.Close()
 
 	response, err := server.Client().Get(server.URL + "/")
@@ -347,7 +436,7 @@ func TestFrontendIsServedWhenPresent(t *testing.T) {
 	}
 
 	// Without a page, / answers with what this service is.
-	plain := httptest.NewServer(routes(db, "secret", t.TempDir()))
+	plain := httptest.NewServer(routes(db, "secret", "pw", t.TempDir()))
 	defer plain.Close()
 	response, err = plain.Client().Get(plain.URL + "/")
 	if err != nil {

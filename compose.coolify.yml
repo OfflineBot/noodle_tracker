@@ -2,7 +2,9 @@
 # it. No host port is published; cloudflared reaches it over the stack network.
 #
 # Two variables go into the Coolify environment of this resource:
-#   TRACKER_TOKEN            unlocks writing, over REST and MCP
+#   TRACKER_TOKEN            what agents and scripts call with
+#   TRACKER_PASSWORD         opens the page and unlocks an agent's MCP session;
+#                            without one of its own it is the token
 #   CLOUDFLARE_TUNNEL_TOKEN  the connector token of a tunnel of its own
 #
 # They are interpolated without a default on purpose, so a missing one is
@@ -15,8 +17,9 @@ services:
     environment:
       TRACKER_ADDR: 0.0.0.0:19081
       TRACKER_DATA_DIR: /data
-      # The one secret: reading is open, this token unlocks writing.
+      # Nothing is readable without one of these two.
       TRACKER_TOKEN: ${TRACKER_TOKEN}
+      TRACKER_PASSWORD: ${TRACKER_PASSWORD:-}
       TZ: ${TZ:-Europe/Berlin}
     volumes:
       # A named volume keeps the uid 10001 ownership the image sets on /data.

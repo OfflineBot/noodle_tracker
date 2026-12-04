@@ -156,6 +156,37 @@ article.plain {
     color: var(--subtext0);
 }
 
+form.login {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    margin-top: 10vh;
+    width: 16rem;
+}
+
+form.login input,
+form.login button {
+    background: var(--mantle);
+    border: 1px solid var(--surface1);
+    border-radius: 7px;
+    color: var(--text);
+    font: inherit;
+    padding: .45rem .6rem;
+}
+
+form.login button {
+    background: var(--mauve);
+    border-color: var(--mauve);
+    color: var(--crust);
+    cursor: pointer;
+    font-weight: 600;
+}
+
+form.login .err {
+    color: #f38ba8;
+    min-height: 1.6rem;
+}
+
 @media (max-width: 55rem) {
     body {
         grid-template-columns: 1fr;
