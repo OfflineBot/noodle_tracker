@@ -1,4 +1,6 @@
-// Read only: the notes as they are, nothing to change here.
+// Read only: the notes as they are, nothing to change here. The password is the
+// door though - without it the API hands out nothing, so the page starts as a
+// prompt for it.
 const list = document.getElementById('list')
 const title = document.getElementById('title')
 const when = document.getElementById('when')
@@ -41,14 +43,45 @@ function render(markdown) {
 }
 
 const local = (stamp) =>
-  stamp ? new Date(stamp.replace(' ', 'T') + 'Z').toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : ''
+  stamp ? new Date(stamp.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' }) : ''
 
 async function api(path) {
   const response = await fetch('/api' + path)
   // A note that was never written is a 404 here, which is not an error to show.
   if (response.status === 404) return { markdown: '', updated_at: '' }
+  if (response.status === 401) {
+    login()
+    throw new Error('locked')
+  }
   if (!response.ok) throw new Error(response.statusText)
   return response.json()
+}
+
+function login() {
+  list.innerHTML = ''
+  title.textContent = 'tracker'
+  when.textContent = ''
+  doc.className = ''
+  doc.innerHTML = `
+    <form class="login">
+      <input type="password" name="password" placeholder="Password" autofocus required>
+      <button>Sign in</button>
+      <p class="err"></p>
+    </form>`
+  const form = doc.querySelector('form')
+  form.onsubmit = async (event) => {
+    event.preventDefault()
+    const response = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: form.password.value }),
+    })
+    if (!response.ok) {
+      form.querySelector('.err').textContent = 'Wrong password'
+      return
+    }
+    start().catch(() => {})
+  }
 }
 
 function show(button, label, note) {
@@ -58,7 +91,7 @@ function show(button, label, note) {
   when.textContent = note.updated_at ? local(note.updated_at) : ''
   if (!note.markdown) {
     doc.className = 'muted'
-    doc.textContent = 'Noch nichts geschrieben.'
+    doc.textContent = 'Nothing written yet.'
     return
   }
   doc.className = ''
@@ -82,7 +115,8 @@ function entry(label, chars, load) {
 async function start() {
   const [rules, modules] = await Promise.all([api('/rules'), api('/modules')])
 
-  list.append(entry('Regeln', rules.markdown.length, () => api('/rules')))
+  list.innerHTML = ''
+  list.append(entry('Rules', rules.markdown.length, () => api('/rules')))
   const first = list.querySelector('button')
 
   for (const m of modules) {
@@ -90,14 +124,15 @@ async function start() {
     group.className = 'group'
     group.textContent = m.module
     list.append(group)
-    list.append(entry('meine', m.mine_chars, () => api(`/modules/${encodeURIComponent(m.module)}/mine`)))
-    list.append(entry('KI', m.ai_chars, () => api(`/modules/${encodeURIComponent(m.module)}/ai`)))
+    list.append(entry('mine', m.mine_chars, () => api(`/modules/${encodeURIComponent(m.module)}/mine`)))
+    list.append(entry('ai', m.ai_chars, () => api(`/modules/${encodeURIComponent(m.module)}/ai`)))
   }
 
   first.click()
 }
 
 start().catch((err) => {
+  if (err.message === 'locked') return
   doc.className = 'muted'
   doc.textContent = err.message
 })

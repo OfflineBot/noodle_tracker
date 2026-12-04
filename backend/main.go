@@ -29,8 +29,11 @@ func run() error {
 	frontendDir := env("TRACKER_FRONTEND_DIR", "../frontend")
 	token := os.Getenv("TRACKER_TOKEN")
 	if token == "" {
-		return errors.New("TRACKER_TOKEN must be set; it is what unlocks writing")
+		return errors.New("TRACKER_TOKEN must be set; it is what agents write with")
 	}
+	// The password opens the page and unlocks an agent's session. Without one of
+	// its own it is the token, so nothing is ever open to everyone.
+	password := env("TRACKER_PASSWORD", token)
 
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return err
@@ -43,7 +46,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           routes(db, token, frontendDir),
+		Handler:           routes(db, token, password, frontendDir),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
