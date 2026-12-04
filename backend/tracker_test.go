@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func testDB(t *testing.T) *testServer {
@@ -20,12 +19,7 @@ func testDB(t *testing.T) *testServer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	s := &testServer{t: t, server: httptest.NewServer(routes(db, "secret", "pw", t.TempDir()))}
-	// Every tool refuses until a session unlocks this with the password; the
-	// tests about that door do it themselves, the rest want it open.
-	s.mcp("", `{"jsonrpc":"2.0","id":99,"method":"tools/call","params":
-		{"name":"unlock","arguments":{"password":"pw"}}}`)
-	return s
+	return &testServer{t: t, server: httptest.NewServer(routes(db, "secret", "pw", t.TempDir()))}
 }
 
 type testServer struct {
@@ -243,48 +237,6 @@ func TestOnlyTwoKinds(t *testing.T) {
 	}
 }
 
-// Nothing over MCP answers before the unlock, however good the token is: a
-// connection somebody added is no access on its own.
-func TestEverythingIsLockedUntilTheUnlock(t *testing.T) {
-	db, err := open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	s := &testServer{t: t, server: httptest.NewServer(routes(db, "secret", "pw", t.TempDir()))}
-
-	rules := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_rules","arguments":{}}}`
-	if response := s.mcp("secret", rules); response["error"] == nil {
-		t.Fatalf("get_rules answered while locked: %v", response)
-	}
-
-	wrong := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":
-		{"name":"unlock","arguments":{"password":"guess"}}}`
-	if result := s.mcp("", wrong)["result"].(map[string]any); result["isError"] != true {
-		t.Fatalf("a wrong password unlocked: %v", result)
-	}
-	if response := s.mcp("secret", rules); response["error"] == nil {
-		t.Fatal("still locked after a wrong password, but a tool answered")
-	}
-
-	right := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":
-		{"name":"unlock","arguments":{"password":"pw"}}}`
-	if result := s.mcp("", right)["result"].(map[string]any); result["isError"] == true {
-		t.Fatalf("unlock failed: %v", result)
-	}
-	if response := s.mcp("secret", rules); response["error"] != nil {
-		t.Fatalf("locked after the unlock: %v", response)
-	}
-
-	// An unlock that has run out is no unlock.
-	if err := setOpenUntil(db, time.Now().Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if response := s.mcp("secret", rules); response["error"] == nil {
-		t.Fatal("an expired unlock still let a tool answer")
-	}
-}
-
 // Over MCP, reading needs no token and the token adds the one writing tool.
 func TestMCPToolsFollowTheToken(t *testing.T) {
 	s := testDB(t)
@@ -304,11 +256,10 @@ func TestMCPToolsFollowTheToken(t *testing.T) {
 
 	// Reading: the rules, the listing and the notes. The token adds the two
 	// tools that write.
-	// unlock stands beside them, which is what the counts below take in.
-	if got := names(s.mcp("", list)); len(got) != 4 {
+	if got := names(s.mcp("", list)); len(got) != 3 {
 		t.Fatalf("without a token = %v", got)
 	}
-	if got := names(s.mcp("secret", list)); len(got) != 6 {
+	if got := names(s.mcp("secret", list)); len(got) != 5 {
 		t.Fatalf("with the token = %v", got)
 	}
 

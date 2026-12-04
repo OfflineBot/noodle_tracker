@@ -3,8 +3,8 @@
 #
 # Two variables go into the Coolify environment of this resource:
 #   TRACKER_TOKEN            what agents and scripts call with
-#   TRACKER_PASSWORD         opens the page and unlocks an agent's MCP session;
-#                            without one of its own it is the token
+#   TRACKER_PASSWORD         opens the page; without one of its own it is the
+#                            token
 #   CLOUDFLARE_TUNNEL_TOKEN  the connector token of a tunnel of its own
 #
 # They are interpolated without a default on purpose, so a missing one is

@@ -151,7 +151,7 @@ func routes(db *sql.DB, token, password, frontendDir string) http.Handler {
 		}
 	})
 
-	mux.Handle("/mcp", mcpHandler(db, token, password))
+	mux.Handle("/mcp", mcpHandler(db, token))
 	serveFrontend(mux, frontendDir)
 
 	return guard(token, password, mux)
@@ -181,7 +181,7 @@ const sessionCookie = "tracker_session"
 // guard asks for a credential on everything the notes travel through - reading
 // included, because the notes are nobody else's business. The page and its
 // files stay open: they hold nothing, and one of them is the password prompt.
-// /mcp decides for itself, where the unlock tool takes the place of this.
+// /mcp decides for itself: without a token it answers with the reading tools.
 func guard(token, password string, next http.Handler) http.Handler {
 	session := sessionToken(password)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
